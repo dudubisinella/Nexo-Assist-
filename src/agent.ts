@@ -24,7 +24,14 @@ function articleFor(text:string){
  return sorted[0]?.score?sorted[0]:undefined;
 }
 function decideInternal(text:string,conversation:Conversation):Decision{
- const input=text.trim(),type=intent(input);
+ let input=text.trim();
+ const history=store.messages(conversation.id);
+ const previous=history.filter(m=>m.role==='agent').at(-1);
+ const priorUser=history.filter(m=>m.role==='user').at(-2);
+ if(previous?.trace?.intent==='clarify'&&priorUser&&intent(input)==='create'){
+  input=priorUser.content+' — '+input;
+ }
+ const type=intent(input);
  if(conversation.draft&&type==='cancel')return answer('Rascunho descartado. Nenhum chamado foi alterado.',audit('cancel',['descartar rascunho'],'Funcionário recusou a confirmação.',1),{draft:null});
  if(conversation.draft&&type==='confirm'){
   const d=conversation.draft,id=d.duplicate_id??d.reopen_id,existing=id?ticketService.get(id,conversation.user_id):undefined;
