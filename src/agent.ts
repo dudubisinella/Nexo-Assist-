@@ -1,5 +1,6 @@
 import {classify,duplicate,normalize} from './policy.js';
 import {store} from './store.js';
+import {ticketService,LegacyUnavailable} from './ticket-service.js';
 import type {Conversation,Ticket,TicketDraft,Trace} from './types.js';
 interface Decision {text:string;trace:Trace;draft?:TicketDraft|null;transfer?:boolean}
 const audit=(intent:string,actions:string[],reason:string,confidence:number,details?:Record<string,unknown>):Trace=>({intent,actions,reason,confidence,details});
@@ -22,24 +23,24 @@ function articleFor(text:string){
  const sorted=store.articles().map(a=>({...a,score:normalize(a.title+' '+a.keywords).split(' ').filter(w=>words.has(w)).length})).sort((a,b)=>b.score-a.score);
  return sorted[0]?.score?sorted[0]:undefined;
 }
-export function decide(text:string,conversation:Conversation):Decision{
+function decideInternal(text:string,conversation:Conversation):Decision{
  const input=text.trim(),type=intent(input);
  if(conversation.draft&&type==='cancel')return answer('Rascunho descartado. Nenhum chamado foi alterado.',audit('cancel',['descartar rascunho'],'Funcionário recusou a confirmação.',1),{draft:null});
  if(conversation.draft&&type==='confirm'){
-  const d=conversation.draft,id=d.duplicate_id??d.reopen_id,existing=id?store.ticket(id,conversation.user_id):undefined;
-  const ticket=existing?store.updateTicket(existing,d.description,Boolean(d.reopen_id)):store.insertTicket(conversation.user_id,d);
+  const d=conversation.draft,id=d.duplicate_id??d.reopen_id,existing=id?ticketService.get(id,conversation.user_id):undefined;
+  const ticket=existing?ticketService.update(existing,d.description,Boolean(d.reopen_id)):ticketService.create(conversation.user_id,d);
   return answer(`${existing?'Chamado atualizado':'Chamado criado'} com sucesso.\n${ticketLine(ticket)}`,audit('ticket_write',[existing?'atualizar chamado':'criar chamado'],'Confirmação explícita do funcionário, escopo do proprietário validado.',1,{code:ticket.code}),{draft:null});
  }
  if(type==='transfer')return answer('Encaminhei sua conversa para um analista. O assistente ficará pausado até que o atendimento seja devolvido.',audit('transfer',['registrar contexto','enfileirar transferência','pausar agent'],'Transferência solicitada pelo funcionário.',1),{transfer:true,draft:null});
  if(type==='greeting')return answer('Olá! Posso esclarecer dúvidas de TI, consultar seus chamados, abrir solicitações e chamar um analista. Como posso ajudar?',audit('greeting',['identificar saudação'],'Nenhuma chamada externa necessária.',1));
  if(type==='query'){
-  const list=store.tickets(conversation.user_id),code=input.match(/(?:INC|REQ)[ -]?\d+/i)?.[0]?.replace(/ /g,'-').toUpperCase(),matching=code?list.filter(t=>t.code===code):list;
+  const list=ticketService.list(conversation.user_id),code=input.match(/(?:INC|REQ)[ -]?\d+/i)?.[0]?.replace(/ /g,'-').toUpperCase(),matching=code?list.filter(t=>t.code===code):list;
   return matching.length?answer('Seus chamados:\n'+matching.map(ticketLine).join('\n')+(matching.some(overdue)?'\n\nExiste chamado vencido. Digite **analista** para falar com o suporte.':''),audit('ticket_query',['consultar chamados do proprietário','verificar SLA'],`${matching.length} encontrado(s), ${matching.filter(overdue).length} vencido(s).`,1)):answer('Não encontrei chamados seus para esta consulta.',audit('ticket_query',['consultar chamados do proprietário'],'Nenhum registro autorizado encontrado.',1));
  }
  if(type==='update'){
   const code=input.match(/(?:INC|REQ)[ -]?\d+/i)?.[0]?.replace(/ /g,'-').toUpperCase();
   if(!code)return answer('Informe o número do chamado (por exemplo, INC-20001) e a informação a adicionar.',audit('ticket_update',['pedir identificador'],'Sem código não é seguro atualizar.',1));
-  const old=store.ticketCode(code,conversation.user_id);
+  const old=ticketService.byCode(code,conversation.user_id);
   if(!old)return answer('Esse chamado não foi encontrado entre os seus.',audit('ticket_update',['validar propriedade'],'Não é permitido acessar chamados de outros funcionários.',1));
   const details=input.replace(/(?:INC|REQ)[ -]?\d+/i,'').replace(/^(?:atualizar|complementar|adicionar informações?|reabrir)\s*/i,'').trim();
   if(!details)return answer('Qual informação deseja acrescentar?',audit('ticket_update',['solicitar detalhes'],'Complemento ausente.',1));
@@ -59,11 +60,19 @@ export function decide(text:string,conversation:Conversation):Decision{
  const classification=classify(input);
  if(classification.priority==='Crítica')return answer('Identifiquei um incidente crítico. Encaminhei o caso para atendimento humano.',audit('transfer',['classificar impacto','identificar prioridade crítica','pausar agent'],'Incidente crítico exige atendimento humano imediato.',1,{classification}),{transfer:true,draft:null});
  if(classification.category==='Outros')return answer('Não consegui identificar com segurança a categoria do problema. Encaminhei sua conversa para um analista.',audit('transfer',['classificar solicitação','avaliar confiança','pausar agent'],'Classificação insuficiente para abrir um chamado com segurança.',.53,{classification}),{transfer:true,draft:null});
- const tickets=store.tickets(conversation.user_id);
+ const tickets=ticketService.list(conversation.user_id);
  const existing=tickets.find(t=>!['Resolvido','Fechado'].includes(t.status)&&t.category===classification.category&&duplicate(input,t.title+' '+t.description));
  const recent=tickets.find(t=>t.status==='Resolvido'&&Date.now()-Date.parse(t.updated_at)<=7*86400000&&t.category===classification.category&&duplicate(input,t.title+' '+t.description));
  const draft:TicketDraft={title:input.slice(0,100),description:input,...classification,...(existing?{duplicate_id:existing.id}:recent?{reopen_id:recent.id}:{})};
  const note=existing?`Detectei um possível chamado duplicado: ${existing.code}. Vou atualizar o existente.\n\n`:recent?`O chamado ${recent.code} pode ser reaberto.\n\n`:'';
  const confidence=.78;
  return answer(`${note}Rascunho de chamado:\nTítulo: ${draft.title}\nTipo: ${draft.kind}\nCategoria: ${draft.category}\nPrioridade: ${draft.priority}\nAfetado: ${draft.affected}\nDescrição: ${draft.description}\n\n${confidence<.6?'A categoria está incerta. Explique melhor ou peça um analista.\n\n':''}Digite **confirmar** para ${existing?'atualizar':recent?'reabrir':'criar'} ou **cancelar**.`,audit('ticket_draft',['classificar tipo e prioridade','verificar duplicidade','montar rascunho'],'Políticas do Anexo A aplicadas. Nenhuma escrita antes da confirmação.',confidence,{classification,duplicate:existing?.code,reopen:recent?.code}),{draft});
+}
+
+export function decide(text:string,conversation:Conversation):Decision{
+ try{return decideInternal(text,conversation)}
+ catch(error){
+  if(!(error instanceof LegacyUnavailable))throw error;
+  return answer('O serviço de chamados está temporariamente indisponível. Aguarde alguns segundos e tente novamente. Nenhuma alteração foi confirmada.',audit('legacy_unavailable',['consultar serviço legado','preservar contexto'],'Serviço indisponível; rascunho preservado para nova tentativa.',1));
+ }
 }
