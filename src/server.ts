@@ -5,6 +5,7 @@ import path from 'node:path';
 import {existsSync} from 'node:fs';
 import {z} from 'zod';
 import {store} from './store.js';
+import {classify,duplicate} from './policy.js';
 import {decide} from './agent.js';
 import {enhanceKnowledge} from './mastra.js';
 import {issueSession,verifySession,sessionCookie} from './auth.js';
@@ -29,6 +30,18 @@ app.get('/api/conversations/current',wrap((req,res)=>{
  res.json({conversation:c,messages:store.messages(c.id)});
 }));
 app.post('/api/conversations',wrap((req,res)=>{const u=user(req);res.status(201).json(store.newConversation(u.id))}));
+app.patch('/api/conversations/:id/draft',wrap((req,res)=>{
+ const u=user(req),id=z.coerce.number().int().positive().parse(req.params.id),c=store.conversation(id,u.id);
+ if(!c||c.state!=='agent'||!c.draft)throw Object.assign(new Error('Rascunho indisponível'),{status:409});
+ const {title,description}=z.object({title:z.string().trim().min(3).max(100),description:z.string().trim().min(12).max(2000)}).parse(req.body);
+ const classification=classify(title+' '+description);
+ const existing=store.tickets(u.id).find(t=>!['Resolvido','Fechado'].includes(t.status)&&t.category===classification.category&&duplicate(title+' '+description,t.title+' '+t.description));
+ const recent=store.tickets(u.id).find(t=>t.status==='Resolvido'&&Date.now()-Date.parse(t.updated_at)<=7*86400000&&t.category===classification.category&&duplicate(title+' '+description,t.title+' '+t.description));
+ const draft=c.draft.duplicate_id||c.draft.reopen_id?{...c.draft,title,description}:{title,description,...classification,...(existing?{duplicate_id:existing.id}:recent?{reopen_id:recent.id}:{})};
+ store.change(id,{draft});
+ store.message(id,'agent','Rascunho editado. Revise os dados antes de confirmar.',{intent:'draft_edit',actions:['validar dados','revisar classificação','preservar confirmação'],reason:'Nenhum chamado foi gravado.',confidence:1});
+ res.json(store.conversation(id,u.id));
+}));
 app.post('/api/conversations/:id/messages',wrap(async(req,res)=>{
  const u=user(req),id=z.coerce.number().int().positive().parse(req.params.id);
  const {content}=z.object({content:z.string().trim().min(1).max(2000)}).parse(req.body);
