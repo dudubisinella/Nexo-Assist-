@@ -50,17 +50,20 @@ export function decide(text:string,conversation:Conversation):Decision{
  }
  if(type==='knowledge'){
   const a=articleFor(input);
-  return a?answer(`${a.title}\n\n${a.content}\n\nSe não resolver, descreva o problema para abrir um chamado.`,audit('knowledge',['buscar artigo','responder com base documental'],`Artigo selecionado: ${a.title}.`,Math.min(.95,.6+a.score*.1),{article:a.title})):answer('Não encontrei uma orientação específica na central de ajuda. Descreva o problema ou peça um analista.',audit('knowledge',['consultar central de ajuda'],'Sem evidência suficiente para inventar solução.',.3));
+  return a?answer(`${a.title}\n\n${a.content}\n\nSe não resolver, descreva o problema para abrir um chamado.`,audit('knowledge',['buscar artigo','responder com base documental'],`Artigo selecionado: ${a.title}.`,Math.min(.95,.6+a.score*.1),{article:a.title})):answer('Não encontrei uma orientação específica na central de ajuda. Encaminhei sua conversa para um analista.',audit('knowledge',['consultar central de ajuda','transferir para analista'],'Sem evidência suficiente para inventar solução.',.3),{transfer:true,draft:null});
  }
  const s=normalize(input);
  if(/\b(rh|salario|ferias|financeiro|beneficios|limpeza|facilities)\b/.test(s))return answer('Esse assunto está fora do escopo de TI. Entre em contato com o setor responsável.',audit('out_of_scope',['verificar escopo','redirecionar'],'Solicitação não é de TI.',.97));
  if(input.length<12)return answer('Descreva o que está acontecendo, qual equipamento ou sistema e quem é afetado.',audit('clarify',['solicitar detalhes'],'Descrição insuficiente.',.9));
  if(conversation.draft)return answer('Existe um rascunho aguardando confirmação. Digite **confirmar** ou **cancelar**.',audit('pending_confirmation',['preservar rascunho'],'Evita escrita sem consentimento.',1));
- const classification=classify(input),tickets=store.tickets(conversation.user_id);
+ const classification=classify(input);
+ if(classification.priority==='Crítica')return answer('Identifiquei um incidente crítico. Encaminhei o caso para atendimento humano.',audit('transfer',['classificar impacto','identificar prioridade crítica','pausar agent'],'Incidente crítico exige atendimento humano imediato.',1,{classification}),{transfer:true,draft:null});
+ if(classification.category==='Outros')return answer('Não consegui identificar com segurança a categoria do problema. Encaminhei sua conversa para um analista.',audit('transfer',['classificar solicitação','avaliar confiança','pausar agent'],'Classificação insuficiente para abrir um chamado com segurança.',.53,{classification}),{transfer:true,draft:null});
+ const tickets=store.tickets(conversation.user_id);
  const existing=tickets.find(t=>!['Resolvido','Fechado'].includes(t.status)&&t.category===classification.category&&duplicate(input,t.title+' '+t.description));
  const recent=tickets.find(t=>t.status==='Resolvido'&&Date.now()-Date.parse(t.updated_at)<=7*86400000&&t.category===classification.category&&duplicate(input,t.title+' '+t.description));
  const draft:TicketDraft={title:input.slice(0,100),description:input,...classification,...(existing?{duplicate_id:existing.id}:recent?{reopen_id:recent.id}:{})};
  const note=existing?`Detectei um possível chamado duplicado: ${existing.code}. Vou atualizar o existente.\n\n`:recent?`O chamado ${recent.code} pode ser reaberto.\n\n`:'';
- const confidence=classification.category==='Outros'?.53:.78;
+ const confidence=.78;
  return answer(`${note}Rascunho de chamado:\nTítulo: ${draft.title}\nTipo: ${draft.kind}\nCategoria: ${draft.category}\nPrioridade: ${draft.priority}\nAfetado: ${draft.affected}\nDescrição: ${draft.description}\n\n${confidence<.6?'A categoria está incerta. Explique melhor ou peça um analista.\n\n':''}Digite **confirmar** para ${existing?'atualizar':recent?'reabrir':'criar'} ou **cancelar**.`,audit('ticket_draft',['classificar tipo e prioridade','verificar duplicidade','montar rascunho'],'Políticas do Anexo A aplicadas. Nenhuma escrita antes da confirmação.',confidence,{classification,duplicate:existing?.code,reopen:recent?.code}),{draft});
 }
