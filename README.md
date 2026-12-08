@@ -32,6 +32,16 @@ npm run typecheck
 npm test
 ```
 
+## Docker (ambiente local)
+
+Com Docker e Compose v2 instalados, copie `.env.example` para `.env`, ajuste `SESSION_SECRET` e execute:
+
+```bash
+docker compose up --build
+```
+
+Acesse http://localhost:3000. O banco persiste no volume `nexo-data`. Use `docker compose down` para parar sem apagar dados. O login é demonstrativo; a porta é publicada somente em localhost. A imagem executa typecheck e testes durante o build. A chave OpenAI continua opcional.
+
 ## Arquitetura
 
 ```text
