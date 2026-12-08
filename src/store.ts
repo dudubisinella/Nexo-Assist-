@@ -29,6 +29,15 @@ if((db.prepare('SELECT COUNT(*) AS n FROM users').get() as {n:number}).n===0){
  ['Notebook lento','Reinicie o notebook, confira as atualizações e o espaço em disco.','notebook computador lento']
  ].forEach(row=>article.run(...row));
 }
+if((db.prepare('SELECT COUNT(*) AS n FROM tickets').get() as {n:number}).n===0){
+ const add=db.prepare('INSERT INTO tickets(code,owner_id,title,description,kind,category,priority,affected,status,created_at,updated_at,due_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
+ const old=(days:number)=>new Date(Date.now()-days*86400000).toISOString();
+ add.run('INC-20311',1,'Notebook lento após atualização do Windows','Após atualização, o notebook está lento','INC','Hardware','Média','Somente eu','Aguardando analista',old(9),old(6),old(3));
+ add.run('REQ-10442',1,'Segundo monitor para home office','Preciso de monitor adicional','REQ','Hardware','Baixa','Somente eu','Aprovado',old(10),old(7),old(2));
+ add.run('INC-20150',1,'Senha do SAP bloqueada','Minha senha do SAP foi bloqueada','INC','Acesso','Média','Somente eu','Resolvido',old(5),old(4),old(1));
+ add.run('INC-20401',2,'VPN sem conexão','A VPN apresenta erro 809','INC','Rede e VPN','Alta','Somente eu','Aberto',old(2),old(1),old(1));
+ add.run('REQ-10511',3,'Instalação de software','Solicito instalação do editor de PDF','REQ','Software','Baixa','Somente eu','Aberto',old(1),old(1),old(-4));
+}
 type StoredConversation=Omit<Conversation,'draft'>&{draft_json:string|null};
 export const store={
  users:()=>db.prepare('SELECT * FROM users ORDER BY name').all() as User[],
