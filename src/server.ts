@@ -34,6 +34,7 @@ app.post('/api/conversations/:id/messages',wrap(async(req,res)=>{
  const {content}=z.object({content:z.string().trim().min(1).max(2000)}).parse(req.body);
  const c=store.conversation(id,u.id);
  if(!c)throw Object.assign(new Error('Conversa não encontrada'),{status:404});
+ if(c.state==='analyst'||c.state==='waiting'){const message=store.message(id,'user',content);res.json({message,conversation:store.conversation(id,u.id)});return;}
  if(c.state!=='agent')throw Object.assign(new Error('Agent pausado'),{status:409});
  if(c.message_count>=30)throw Object.assign(new Error('Limite de 30 mensagens atingido'),{status:429});
  store.message(id,'user',content);const result=await enhanceKnowledge(content,decide(content,c));
