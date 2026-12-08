@@ -5,18 +5,20 @@ import path from 'node:path';
 import {z} from 'zod';
 import {store} from './store.js';
 import {decide} from './agent.js';
+import {issueSession,verifySession,sessionCookie} from './auth.js';
 const app=express();app.disable('x-powered-by');app.use(express.json({limit:'16kb'}));
 app.use(express.static(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../public')));
 function user(req:Request,role:'employee'|'analyst'='employee'){
- const u=store.user(Number(req.header('x-user-id')));
+ const u=store.user(verifySession(req.headers.cookie) ?? -1);
  if(!u||u.role!==role)throw Object.assign(new Error('Acesso não autorizado'),{status:401});
  return u;
 }
 function wrap(fn:(req:Request,res:Response)=>void){return(req:Request,res:Response,next:NextFunction)=>{try{fn(req,res)}catch(e){next(e)}}}
 app.post('/api/login',wrap((req,res)=>{
  const input=z.object({email:z.string().email(),password:z.string().min(1)}).parse(req.body);
- const found=store.email(input.email);if(!found)throw Object.assign(new Error('Funcionário não encontrado'),{status:401});res.json(found);
+ const found=store.email(input.email);if(!found)throw Object.assign(new Error('Funcionário não encontrado'),{status:401});res.setHeader('Set-Cookie',sessionCookie(issueSession(found.id)));res.json(found);
 }));
+app.post('/api/logout',wrap((_req,res)=>{res.setHeader('Set-Cookie','nexo_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');res.json({ok:true})}));
 app.get('/api/tickets',wrap((req,res)=>{const u=user(req);res.json(store.tickets(u.id))}));
 app.get('/api/conversations/current',wrap((req,res)=>{
  const u=user(req),c=store.active(u.id)??store.newConversation(u.id);
