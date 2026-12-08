@@ -1,85 +1,461 @@
-import {classify,duplicate,normalize} from './policy.js';
-import {store} from './store.js';
-import {ticketService,LegacyUnavailable} from './ticket-service.js';
-import type {Conversation,Ticket,TicketDraft,Trace} from './types.js';
-interface Decision {text:string;trace:Trace;draft?:TicketDraft|null;transfer?:boolean}
-const audit=(intent:string,actions:string[],reason:string,confidence:number,details?:Record<string,unknown>):Trace=>({intent,actions,reason,confidence,details});
-const answer=(text:string,trace:Trace,other:Partial<Decision>={}):Decision=>({text,trace,...other});
-const overdue=(t:Ticket)=>!['Resolvido','Fechado'].includes(t.status)&&Date.parse(t.due_at)<Date.now();
-const ticketLine=(t:Ticket)=>`${t.code} — ${t.title} | ${t.status} | Prioridade ${t.priority} | Prazo ${new Date(t.due_at).toLocaleString('pt-BR')}${overdue(t)?' (VENCIDO)':''}`;
-function intent(text:string){
- const s=normalize(text);
- if(/^(confirmar|confirmo|sim|pode criar|pode atualizar|pode abrir)$/.test(s))return 'confirm';
- if(/^(cancelar|nao|nao confirmar)$/.test(s))return 'cancel';
- if(/analista|atendente|humano/.test(s))return 'transfer';
- if(/^(oi|ola|bom dia|boa tarde|boa noite|ajuda)$/.test(s))return 'greeting';
- if(/status|andamento|meus chamados|meu chamado|consultar chamado|chamados abertos/.test(s)||/^(inc|req)[ -]?\d+/.test(s))return 'query';
- if(/atualizar|complementar|adicionar informa|reabrir/.test(s))return 'update';
- if(/horario|como|onde|qual o procedimento|o que fazer|duvida|ajuda com/.test(s))return 'knowledge';
- return 'create';
-}
-function articleFor(text:string){
- const words=new Set(normalize(text).split(' ').filter(w=>w.length>3));
- const sorted=store.articles().map(a=>({...a,score:normalize(a.title+' '+a.keywords).split(' ').filter(w=>words.has(w)).length})).sort((a,b)=>b.score-a.score);
- return sorted[0]?.score?sorted[0]:undefined;
-}
-function decideInternal(text:string,conversation:Conversation):Decision{
- let input=text.trim();
- const history=store.messages(conversation.id);
- const previous=history.filter(m=>m.role==='agent').at(-1);
- const priorUser=history.filter(m=>m.role==='user').at(-2);
- if(previous?.trace?.intent==='clarify'&&priorUser&&intent(input)==='create'){
-  input=priorUser.content+' — '+input;
- }
- const type=intent(input);
- if(conversation.draft&&type==='cancel')return answer('Rascunho descartado. Nenhum chamado foi alterado.',audit('cancel',['descartar rascunho'],'Funcionário recusou a confirmação.',1),{draft:null});
- if(conversation.draft&&type==='confirm'){
-  const d=conversation.draft,id=d.duplicate_id??d.reopen_id,existing=id?ticketService.get(id,conversation.user_id):undefined;
-  const ticket=existing?ticketService.update(existing,d.description,Boolean(d.reopen_id)):ticketService.create(conversation.user_id,d);
-  return answer(`${existing?'Chamado atualizado':'Chamado criado'} com sucesso.\n${ticketLine(ticket)}`,audit('ticket_write',[existing?'atualizar chamado':'criar chamado'],'Confirmação explícita do funcionário, escopo do proprietário validado.',1,{code:ticket.code}),{draft:null});
- }
- if(type==='transfer')return answer('Encaminhei sua conversa para um analista. O assistente ficará pausado até que o atendimento seja devolvido.',audit('transfer',['registrar contexto','enfileirar transferência','pausar agent'],'Transferência solicitada pelo funcionário.',1),{transfer:true,draft:null});
- if(type==='greeting')return answer('Olá! Posso esclarecer dúvidas de TI, consultar seus chamados, abrir solicitações e chamar um analista. Como posso ajudar?',audit('greeting',['identificar saudação'],'Nenhuma chamada externa necessária.',1));
- if(type==='query'){
-  const list=ticketService.list(conversation.user_id),code=input.match(/(?:INC|REQ)[ -]?\d+/i)?.[0]?.replace(/ /g,'-').toUpperCase(),matching=code?list.filter(t=>t.code===code):list;
-  return matching.length?answer('Seus chamados:\n'+matching.map(ticketLine).join('\n')+(matching.some(overdue)?'\n\nExiste chamado vencido. Digite **analista** para falar com o suporte.':''),audit('ticket_query',['consultar chamados do proprietário','verificar SLA'],`${matching.length} encontrado(s), ${matching.filter(overdue).length} vencido(s).`,1)):answer('Não encontrei chamados seus para esta consulta.',audit('ticket_query',['consultar chamados do proprietário'],'Nenhum registro autorizado encontrado.',1));
- }
- if(type==='update'){
-  const code=input.match(/(?:INC|REQ)[ -]?\d+/i)?.[0]?.replace(/ /g,'-').toUpperCase();
-  if(!code)return answer('Informe o número do chamado (por exemplo, INC-20001) e a informação a adicionar.',audit('ticket_update',['pedir identificador'],'Sem código não é seguro atualizar.',1));
-  const old=ticketService.byCode(code,conversation.user_id);
-  if(!old)return answer('Esse chamado não foi encontrado entre os seus.',audit('ticket_update',['validar propriedade'],'Não é permitido acessar chamados de outros funcionários.',1));
-  const details=input.replace(/(?:INC|REQ)[ -]?\d+/i,'').replace(/^(?:atualizar|complementar|adicionar informações?|reabrir)\s*/i,'').trim();
-  if(!details)return answer('Qual informação deseja acrescentar?',audit('ticket_update',['solicitar detalhes'],'Complemento ausente.',1));
-  if(['Resolvido','Fechado'].includes(old.status)&&!(old.status==='Resolvido'&&Date.now()-Date.parse(old.updated_at)<=7*86400000))
-   return answer('Este chamado não pode ser reaberto depois de 7 dias. Descreva o problema para criar outro.',audit('ticket_update',['validar prazo de reabertura'],'Janela de reabertura encerrada.',1));
-  const draft:TicketDraft={title:old.title,description:details,kind:old.kind,category:old.category,priority:old.priority,affected:old.affected,...(old.status==='Resolvido'?{reopen_id:old.id}:{duplicate_id:old.id})};
-  return answer(`Proposta de atualização para ${old.code}:\n${details}\n\nDigite **confirmar** para salvar ou **cancelar**.`,audit('ticket_update',['validar proprietário','montar rascunho'],'A escrita depende de confirmação.',1),{draft});
- }
- if(type==='knowledge'){
-  const a=articleFor(input);
-  return a?answer(`${a.title}\n\n${a.content}\n\nSe não resolver, descreva o problema para abrir um chamado.`,audit('knowledge',['buscar artigo','responder com base documental'],`Artigo selecionado: ${a.title}.`,Math.min(.95,.6+a.score*.1),{article:a.title})):answer('Não encontrei uma orientação específica na central de ajuda. Encaminhei sua conversa para um analista.',audit('knowledge',['consultar central de ajuda','transferir para analista'],'Sem evidência suficiente para inventar solução.',.3),{transfer:true,draft:null});
- }
- const s=normalize(input);
- if(/\b(rh|salario|ferias|financeiro|beneficios|limpeza|facilities)\b/.test(s))return answer('Esse assunto está fora do escopo de TI. Entre em contato com o setor responsável.',audit('out_of_scope',['verificar escopo','redirecionar'],'Solicitação não é de TI.',.97));
- if(input.length<12)return answer('Descreva o que está acontecendo, qual equipamento ou sistema e quem é afetado.',audit('clarify',['solicitar detalhes'],'Descrição insuficiente.',.9));
- if(conversation.draft)return answer('Existe um rascunho aguardando confirmação. Digite **confirmar** ou **cancelar**.',audit('pending_confirmation',['preservar rascunho'],'Evita escrita sem consentimento.',1));
- const classification=classify(input);
- if(classification.priority==='Crítica')return answer('Identifiquei um incidente crítico. Encaminhei o caso para atendimento humano.',audit('transfer',['classificar impacto','identificar prioridade crítica','pausar agent'],'Incidente crítico exige atendimento humano imediato.',1,{classification}),{transfer:true,draft:null});
- if(classification.category==='Outros')return answer('Não consegui identificar com segurança a categoria do problema. Encaminhei sua conversa para um analista.',audit('transfer',['classificar solicitação','avaliar confiança','pausar agent'],'Classificação insuficiente para abrir um chamado com segurança.',.53,{classification}),{transfer:true,draft:null});
- const tickets=ticketService.list(conversation.user_id);
- const existing=tickets.find(t=>!['Resolvido','Fechado'].includes(t.status)&&t.category===classification.category&&duplicate(input,t.title+' '+t.description));
- const recent=tickets.find(t=>t.status==='Resolvido'&&Date.now()-Date.parse(t.updated_at)<=7*86400000&&t.category===classification.category&&duplicate(input,t.title+' '+t.description));
- const draft:TicketDraft={title:input.slice(0,100),description:input,...classification,...(existing?{duplicate_id:existing.id}:recent?{reopen_id:recent.id}:{})};
- const note=existing?`Detectei um possível chamado duplicado: ${existing.code}. Vou atualizar o existente.\n\n`:recent?`O chamado ${recent.code} pode ser reaberto.\n\n`:'';
- const confidence=.78;
- return answer(`${note}Rascunho de chamado:\nTítulo: ${draft.title}\nTipo: ${draft.kind}\nCategoria: ${draft.category}\nPrioridade: ${draft.priority}\nAfetado: ${draft.affected}\nDescrição: ${draft.description}\n\n${confidence<.6?'A categoria está incerta. Explique melhor ou peça um analista.\n\n':''}Digite **confirmar** para ${existing?'atualizar':recent?'reabrir':'criar'} ou **cancelar**.`,audit('ticket_draft',['classificar tipo e prioridade','verificar duplicidade','montar rascunho'],'Políticas do Anexo A aplicadas. Nenhuma escrita antes da confirmação.',confidence,{classification,duplicate:existing?.code,reopen:recent?.code}),{draft});
+import { classify, deadline, normalize } from './policy.js';
+import { store } from './store.js';
+import { ticketService, LegacyUnavailable } from './ticket-service.js';
+import {
+  canReopen,
+  classifyDraft,
+  isOpen,
+  isOverdue,
+  matchTicket,
+  ticketCode,
+} from './ticket-rules.js';
+import type { Conversation, Ticket, TicketDraft, Trace } from './types.js';
+
+interface Decision {
+  text: string;
+  trace: Trace;
+  draft?: TicketDraft | null;
+  transfer?: boolean;
 }
 
-export function decide(text:string,conversation:Conversation):Decision{
- try{return decideInternal(text,conversation)}
- catch(error){
-  if(!(error instanceof LegacyUnavailable))throw error;
-  return answer('O serviço de chamados está temporariamente indisponível. Aguarde alguns segundos e tente novamente. Nenhuma alteração foi confirmada.',audit('legacy_unavailable',['consultar serviço legado','preservar contexto'],'Serviço indisponível; rascunho preservado para nova tentativa.',1));
- }
+const answer = (
+  text: string,
+  intent: string,
+  actions: string[],
+  reason: string,
+  confidence = 1,
+  details?: Record<string, unknown>,
+  change?: Pick<Decision, 'draft' | 'transfer'>,
+): Decision => ({
+  text,
+  trace: { intent, actions, reason, confidence, details },
+  ...change,
+});
+
+const formatDate = (date: Date) =>
+  date.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+const ticketLine = (ticket: Ticket) =>
+  `${ticket.code} — ${ticket.title} | ${ticket.status} | Prioridade ${ticket.priority} | Prazo ${formatDate(new Date(ticket.due_at))}${isOverdue(ticket) ? ' (VENCIDO)' : ''}`;
+
+export function searchArticles(text: string) {
+  const words = new Set(
+    normalize(text)
+      .split(' ')
+      .filter((word) => word.length >= 3),
+  );
+  return store
+    .articles()
+    .map((article) => ({
+      ...article,
+      score: [
+        ...new Set(
+          normalize(article.title + ' ' + article.keywords).split(' '),
+        ),
+      ].filter((word) => words.has(word)).length,
+    }))
+    .sort((a, b) => b.score - a.score)
+    .find((article) => article.score > 0);
+}
+
+function handoff(
+  text: string,
+  reason: string,
+  confidence = 1,
+  details?: Record<string, unknown>,
+) {
+  return answer(
+    text,
+    'transfer',
+    ['registrar contexto', 'enfileirar transferência', 'pausar assistente'],
+    reason,
+    confidence,
+    details,
+    { transfer: true, draft: null },
+  );
+}
+
+function propose(draft: TicketDraft, ticket?: Ticket) {
+  const operation = draft.reopen_id
+    ? 'reabrir'
+    : draft.duplicate_id
+      ? 'atualizar'
+      : 'criar';
+  const target = ticket ? ` ${ticket.code}` : '';
+  const due = deadline(new Date(), draft.priority);
+  return answer(
+    `Revise o rascunho para ${operation}${target}. Prazo estimado: ${formatDate(due)} (horário de Brasília). Digite **confirmar** ou **cancelar**.`,
+    'ticket_draft',
+    [
+      'classificar solicitação',
+      'verificar duplicidade',
+      'calcular SLA',
+      'montar rascunho',
+    ],
+    'A gravação depende da confirmação explícita.',
+    1,
+    { operation, code: ticket?.code, dueAt: due.toISOString() },
+    { draft },
+  );
+}
+
+function confirm(c: Conversation) {
+  const draft = c.draft;
+  if (!draft)
+    return answer(
+      'Nenhum rascunho aguarda confirmação.',
+      'confirm',
+      [],
+      'Rascunho ausente.',
+    );
+  const targetId = draft.duplicate_id ?? draft.reopen_id;
+  const target = targetId ? ticketService.get(targetId, c.user_id) : undefined;
+  if (
+    targetId &&
+    (!target || (draft.reopen_id ? !canReopen(target) : !isOpen(target)))
+  ) {
+    return answer(
+      'O chamado mudou desde a revisão. Descreva a solicitação novamente para revisar os dados atuais.',
+      'ticket_changed',
+      ['verificar estado atual'],
+      'O estado do chamado mudou depois da proposta.',
+      1,
+      undefined,
+      { draft: null },
+    );
+  }
+  if (!target) {
+    const match = matchTicket(draft, ticketService.list(c.user_id));
+    if (match) {
+      return propose(
+        {
+          ...draft,
+          ...(isOpen(match)
+            ? { duplicate_id: match.id }
+            : { reopen_id: match.id }),
+        },
+        match,
+      );
+    }
+  }
+  const ticket = target
+    ? ticketService.update(target, draft.description, Boolean(draft.reopen_id))
+    : ticketService.create(c.user_id, draft);
+  const action = draft.reopen_id
+    ? 'reaberto'
+    : target
+      ? 'atualizado'
+      : 'criado';
+  return answer(
+    `Chamado ${action} com sucesso.\n${ticketLine(ticket)}`,
+    'ticket_write',
+    ['validar confirmação e propriedade', `chamado ${action}`],
+    'Operação confirmada pelo funcionário autenticado.',
+    1,
+    { code: ticket.code },
+    { draft: null },
+  );
+}
+
+function query(input: string, owner: number) {
+  const code = ticketCode(input);
+  const ticket = code ? ticketService.byCode(code, owner) : undefined;
+  const open = code
+    ? ticket
+      ? [ticket]
+      : []
+    : ticketService.list(owner).filter(isOpen);
+  if (!open.length)
+    return answer(
+      'Não encontrei chamados seus para esta consulta.',
+      'ticket_query',
+      ['consultar chamados do proprietário'],
+      'Nenhum registro autorizado encontrado.',
+    );
+  if (!ticket)
+    return answer(
+      'Selecione o chamado que deseja consultar:',
+      'ticket_query',
+      ['consultar chamados abertos'],
+      'Listagem limitada ao funcionário autenticado.',
+      1,
+      { codes: open.map((item) => item.code) },
+    );
+  const overdue = isOverdue(ticket);
+  return answer(
+    ticketLine(ticket) +
+      (overdue ? '\nO prazo venceu. Quer que eu chame um analista?' : ''),
+    'ticket_query',
+    ['consultar chamado do proprietário', 'verificar SLA'],
+    overdue
+      ? 'Chamado vencido pode ser encaminhado ao analista.'
+      : 'Status e prazo recuperados do serviço.',
+    1,
+    {
+      code,
+      codes: [code],
+      ...(overdue
+        ? { options: ['Falar com um analista', `Complementar ${code}`] }
+        : {}),
+    },
+  );
+}
+
+function update(
+  input: string,
+  owner: number,
+  context?: Record<string, unknown>,
+) {
+  const code =
+    ticketCode(input) ??
+    (typeof context?.code === 'string' ? context.code : undefined);
+  if (!code)
+    return answer(
+      'Informe o número do chamado e a informação a acrescentar.',
+      'clarify_update',
+      ['solicitar número'],
+      'Identificador obrigatório para atualização.',
+    );
+  const ticket = ticketService.byCode(code, owner);
+  if (!ticket)
+    return answer(
+      'Esse chamado não foi encontrado entre os seus.',
+      'ticket_update',
+      ['validar propriedade'],
+      'Nenhum registro autorizado encontrado.',
+    );
+  if (!isOpen(ticket) && !canReopen(ticket)) {
+    return answer(
+      'O chamado está encerrado ou fora da janela de reabertura de 7 dias.',
+      'ticket_update',
+      ['verificar janela de reabertura'],
+      'O chamado não pode ser alterado.',
+    );
+  }
+  const parseDetails = (text: string) =>
+    text
+      .replace(/\b(?:INC|REQ)[ -]?\d+\b/i, '')
+      .replace(
+        /^(?:(?:quero |preciso )?(?:atualizar|complementar|reabrir|adicionar informações?)(?:\s+(?:o )?chamado)?)(?=\s|[,:.]|$)/i,
+        '',
+      )
+      .replace(/^[\s,:.]+|[\s,:.]+$/g, '');
+  const details =
+    parseDetails(input) ||
+    (typeof context?.pendingDetails === 'string' ? context.pendingDetails : '');
+  if (!details)
+    return answer(
+      'Qual informação deseja acrescentar?',
+      'clarify_update',
+      ['solicitar complemento'],
+      'A descrição da atualização é obrigatória.',
+      1,
+      { code },
+    );
+  return propose(
+    {
+      title: ticket.title,
+      description: details,
+      kind: ticket.kind,
+      category: ticket.category,
+      priority: ticket.priority,
+      affected: ticket.affected,
+      ...(isOpen(ticket)
+        ? { duplicate_id: ticket.id }
+        : { reopen_id: ticket.id }),
+    },
+    ticket,
+  );
+}
+
+function decideInternal(text: string, c: Conversation): Decision {
+  const input = text.trim();
+  const normalized = normalize(input);
+  const previous = store.messages(c.id).at(-2);
+  const lastTrace = previous?.role === 'agent' ? previous.trace : undefined;
+  const context =
+    lastTrace?.intent === 'legacy_unavailable'
+      ? (lastTrace.details?.previous as Trace | undefined)
+      : lastTrace;
+  if (
+    /^(confirmar|confirmo|sim|pode criar|pode atualizar|pode abrir)$/.test(
+      normalized,
+    )
+  )
+    return confirm(c);
+  if (
+    /^(cancelar|nao|nao confirmar|nao obrigado|nao obrigada)$/.test(normalized)
+  ) {
+    return answer(
+      c.draft
+        ? 'Rascunho descartado. Nenhum chamado foi alterado.'
+        : 'Tudo bem. Como mais posso ajudar?',
+      'cancel',
+      ['encerrar confirmação'],
+      'O funcionário recusou a ação.',
+      1,
+      undefined,
+      { draft: null },
+    );
+  }
+  if (
+    /\b(analista|atendente|humano)\b/.test(normalized) &&
+    /^(analista|atendente|humano)$|falar|chame|chamar|quero|transfira|atendimento/.test(
+      normalized,
+    )
+  ) {
+    return handoff(
+      'Encaminhei sua conversa para um analista. O assistente ficará pausado.',
+      'Transferência solicitada pelo funcionário.',
+      1,
+      { code: context?.details?.code },
+    );
+  }
+  if (
+    /\b(rh|salario|ferias|financeiro|beneficios|limpeza|facilities)\b/.test(
+      normalized,
+    ) &&
+    !/\b(acesso|senha|sistema|software|sharepoint|chamado)\b/.test(normalized)
+  ) {
+    return answer(
+      'Esse assunto está fora do escopo de TI. Entre em contato com o setor responsável.',
+      'out_of_scope',
+      ['verificar escopo'],
+      'Solicitação de outro setor.',
+    );
+  }
+  if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda)$/.test(normalized)) {
+    return answer(
+      'Olá! Posso consultar chamados, tirar dúvidas e registrar solicitações de TI.',
+      'greeting',
+      ['identificar saudação'],
+      'Nenhuma consulta externa necessária.',
+    );
+  }
+  if (c.draft) {
+    return answer(
+      'Revise o rascunho pendente. Digite **confirmar** ou **cancelar**.',
+      'pending_confirmation',
+      ['preservar rascunho'],
+      'A decisão de escrita ainda está pendente.',
+    );
+  }
+  if (
+    /\b(atualizar|complementar|adicionar informa|reabrir)/.test(normalized) ||
+    context?.intent === 'clarify_update'
+  ) {
+    return update(input, c.user_id, context?.details);
+  }
+  if (
+    /\b(status|andamento|meus chamados|meu chamado|consultar chamado|chamados abertos)\b/.test(
+      normalized,
+    ) ||
+    /^\s*(inc|req)[ -]?\d+/i.test(input)
+  ) {
+    return query(input, c.user_id);
+  }
+  if (
+    /^(como|onde|qual|duvida|ajuda com)\b|horario|o que fazer/.test(normalized)
+  ) {
+    const article = searchArticles(input);
+    return article
+      ? answer(
+          `${article.title}\n\n${article.content}\n\nSe precisar de suporte, descreva o problema.`,
+          'knowledge',
+          ['buscar artigo', 'responder com base documental'],
+          `Artigo selecionado: ${article.title}.`,
+          Math.min(0.95, 0.65 + article.score * 0.1),
+          { article: article.title },
+        )
+      : handoff(
+          'Não encontrei uma orientação na central de ajuda. Encaminhei sua conversa para um analista.',
+          'A busca na base de conhecimento não retornou evidência suficiente.',
+          0.3,
+        );
+  }
+
+  const priorIssue =
+    context?.intent === 'clarify' ? context.details?.issue : undefined;
+  const issue =
+    typeof priorIssue === 'string' ? priorIssue + ' — ' + input : input;
+  const classification = classify(issue);
+  if (classification.priority === 'Crítica') {
+    return handoff(
+      'Identifiquei um incidente crítico. Encaminhei o caso para atendimento humano.',
+      'Uma equipe ou a empresa está impedida de trabalhar.',
+      1,
+      { classification },
+    );
+  }
+  if (/^(nao sei|desconheco)$/.test(normalized) && priorIssue) {
+    return handoff(
+      'Encaminhei para um analista avaliar o impacto.',
+      'O impacto não pôde ser confirmado.',
+      0.4,
+    );
+  }
+  if (issue.length < 12 || classification.category === 'Outros') {
+    if (priorIssue)
+      return handoff(
+        'Vou chamar um analista para ajudar a entender o caso.',
+        'Classificação inconclusiva após pedir mais informações.',
+        0.4,
+        { classification },
+      );
+    return answer(
+      'Qual sistema ou equipamento está envolvido e o que está acontecendo?',
+      'clarify',
+      ['solicitar detalhes'],
+      'Descrição insuficiente para classificar.',
+      0.5,
+      { issue },
+    );
+  }
+  if (
+    !/\b(so eu|somente eu|apenas eu|minha equipe|equipe|setor|departamento|toda a empresa|meu trabalho)\b/.test(
+      normalize(issue),
+    )
+  ) {
+    return answer(
+      'Quem está sendo afetado? Se houver um compromisso em risco, informe também quando.',
+      'clarify',
+      ['coletar impacto e urgência'],
+      'Esses dados definem a prioridade e o SLA.',
+      1,
+      {
+        issue,
+        options: ['Só eu', 'Minha equipe', 'Toda a empresa', 'Não sei'],
+      },
+    );
+  }
+  const tickets = ticketService.list(c.user_id);
+  const draft = classifyDraft(
+    (typeof priorIssue === 'string' ? priorIssue : input).slice(0, 100),
+    issue,
+    tickets,
+  );
+  return propose(
+    draft,
+    tickets.find(
+      (ticket) => ticket.id === (draft.duplicate_id ?? draft.reopen_id),
+    ),
+  );
+}
+
+export function decide(text: string, conversation: Conversation): Decision {
+  try {
+    return decideInternal(text, conversation);
+  } catch (error) {
+    if (!(error instanceof LegacyUnavailable)) throw error;
+    const last = store.messages(conversation.id).at(-2)?.trace;
+    const previous =
+      last?.intent === 'legacy_unavailable' ? last.details?.previous : last;
+    return answer(
+      'O serviço de chamados está temporariamente indisponível. Aguarde alguns segundos e tente novamente.',
+      'legacy_unavailable',
+      ['consultar serviço legado', 'preservar contexto'],
+      'A falha ocorreu antes da gravação do chamado.',
+      1,
+      { previous },
+    );
+  }
 }
