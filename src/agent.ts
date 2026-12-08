@@ -208,12 +208,25 @@ function update(
   const code =
     ticketCode(input) ??
     (typeof context?.code === 'string' ? context.code : undefined);
+  const parseDetails = (text: string) =>
+    text
+      .replace(/\b(?:INC|REQ)[ -]?\d+\b/i, '')
+      .replace(
+        /^(?:(?:quero |preciso )?(?:atualizar|complementar|reabrir|adicionar informações?)(?:\s+(?:o )?chamado)?)(?=\s|[,:.]|$)/i,
+        '',
+      )
+      .replace(/^[\s,:.]+|[\s,:.]+$/g, '');
+  const details =
+    parseDetails(input) ||
+    (typeof context?.pendingDetails === 'string' ? context.pendingDetails : '');
   if (!code)
     return answer(
       'Informe o número do chamado e a informação a acrescentar.',
       'clarify_update',
       ['solicitar número'],
       'Identificador obrigatório para atualização.',
+      1,
+      { pendingDetails: details },
     );
   const ticket = ticketService.byCode(code, owner);
   if (!ticket)
@@ -231,17 +244,6 @@ function update(
       'O chamado não pode ser alterado.',
     );
   }
-  const parseDetails = (text: string) =>
-    text
-      .replace(/\b(?:INC|REQ)[ -]?\d+\b/i, '')
-      .replace(
-        /^(?:(?:quero |preciso )?(?:atualizar|complementar|reabrir|adicionar informações?)(?:\s+(?:o )?chamado)?)(?=\s|[,:.]|$)/i,
-        '',
-      )
-      .replace(/^[\s,:.]+|[\s,:.]+$/g, '');
-  const details =
-    parseDetails(input) ||
-    (typeof context?.pendingDetails === 'string' ? context.pendingDetails : '');
   if (!details)
     return answer(
       'Qual informação deseja acrescentar?',

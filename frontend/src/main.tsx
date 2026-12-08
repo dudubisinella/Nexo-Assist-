@@ -101,11 +101,15 @@ function App() {
     [input, setInput] = useState('');
   const [editing, setEditing] = useState(false);
   const end = useRef<HTMLDivElement>(null);
+  const analystEnd = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState('');
   const [queueFilter, setQueueFilter] = useState('all');
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' });
   }, [messages.length, view]);
+  useEffect(() => {
+    analystEnd.current?.scrollIntoView({ block: 'nearest' });
+  }, [detail?.id, detail?.messages.length, view]);
   useEffect(() => {
     let active = true;
     api<User>('/session')
@@ -315,6 +319,7 @@ function App() {
         </article>
       );
     });
+  const relatedTicket = detail?.tickets.find(ticket => detail.summary.startsWith(ticket.code + ' · '));
   const ticketCards = (items: Ticket[]) =>
     items.map((t) => (
       <article className="ticket" key={t.id}>
@@ -801,6 +806,7 @@ function App() {
                       <p className="case-summary">{detail.summary}</p>
                     )}
                     {history(detail.messages)}
+                    <div ref={analystEnd} />
                   </div>
                   {(detail.state === 'waiting' ||
                     detail.state === 'analyst') && (
@@ -897,7 +903,14 @@ function App() {
                     }{' '}
                     encerrados
                   </small>
-                  {ticketCards(detail.tickets)}
+                  {relatedTicket && (
+                    <section>
+                      <h4>Desta conversa</h4>
+                      {ticketCards([relatedTicket])}
+                    </section>
+                  )}
+                  <h4>{relatedTicket ? 'Outros chamados' : 'Histórico de chamados'}</h4>
+                  {ticketCards(detail.tickets.filter(ticket => ticket.id !== relatedTicket?.id))}
                 </div>
               </>
             ) : (

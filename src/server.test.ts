@@ -247,6 +247,18 @@ describe('API de atendimento', () => {
     expect((await send(id, employee, 'Oi')).status).toBe(409);
   });
 
+  it('mantém o complemento quando o número do chamado chega em outro turno', async () => {
+    const employee = await login('bruno');
+    const id = await newChat(employee);
+    const question = await (await send(id, employee, 'Complementar: testei a VPN em outra rede.')).json();
+    expect(question.message.trace.intent).toBe('clarify_update');
+    const draft = await (await send(id, employee, 'INC-20401')).json();
+    expect(draft.conversation.draft.description).toBe('testei a VPN em outra rede');
+    const before = (await tickets(employee))[0].description;
+    await send(id, employee, 'confirmar');
+    expect((await tickets(employee))[0].description).toBe(before + '\n\nAtualização: testei a VPN em outra rede');
+  });
+
   it('limita a sessão do agente a 30 mensagens', async () => {
     const cookie = await login('bruno');
     const id = await newChat(cookie);

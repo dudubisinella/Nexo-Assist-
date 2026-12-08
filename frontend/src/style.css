@@ -781,6 +781,7 @@ header[hidden] {
   margin-bottom: 0;
 }
 .sign-in {
+  background: white;
   display: grid;
   grid-template-rows: 1fr auto;
   min-height: 100%;
