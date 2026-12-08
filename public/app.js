@@ -2,7 +2,7 @@ const $=selector=>document.querySelector(selector);
 let user=null,conv=null,chosen=null,sending=false;
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function api(url,options={}){
- const res=await fetch('/api'+url,{...options,headers:{'Content-Type':'application/json',...(user?{'x-user-id':String(user.id)}:{}),...options.headers}});
+ const res=await fetch('/api'+url,{...options,credentials:'same-origin',headers:{'Content-Type':'application/json',...options.headers}});
  const body=await res.json();if(!res.ok)throw Error(body.error||'Erro de rede');return body;
 }
 const fail=e=>alert(e.message||String(e));
@@ -22,7 +22,7 @@ $('#login-form').addEventListener('submit',async e=>{
   show(user.role==='analyst'?'analyst':'chat');if(user.role!=='analyst')await loadConversation();
  }catch(error){$('#login-error').textContent=error.message}
 });
-$('#logout').onclick=()=>{user=null;conv=null;$('#layout').classList.add('hidden');$('#login').classList.remove('hidden')};
+$('#logout').onclick=async()=>{try{await api('/logout',{method:'POST'})}finally{user=null;conv=null;$('#layout').classList.add('hidden');$('#login').classList.remove('hidden')}};
 document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>show(b.dataset.view));
 async function loadConversation(){try{
  const data=await api('/conversations/current');conv=data.conversation;render(data.messages);
