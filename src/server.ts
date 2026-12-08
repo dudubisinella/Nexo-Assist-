@@ -2,13 +2,16 @@ import 'dotenv/config';
 import express,{type Request,type Response,type NextFunction} from 'express';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import {existsSync} from 'node:fs';
 import {z} from 'zod';
 import {store} from './store.js';
 import {decide} from './agent.js';
 import {enhanceKnowledge} from './mastra.js';
 import {issueSession,verifySession,sessionCookie} from './auth.js';
 const app=express();app.disable('x-powered-by');app.use(express.json({limit:'16kb'}));
-app.use(express.static(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../public')));
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const ui=path.join(root,'dist-ui');
+app.use(express.static(existsSync(path.join(ui,'index.html'))?ui:path.join(root,'public')));
 function user(req:Request,role:'employee'|'analyst'='employee'){
  const u=store.user(verifySession(req.headers.cookie) ?? -1);
  if(!u||u.role!==role)throw Object.assign(new Error('Acesso não autorizado'),{status:401});
