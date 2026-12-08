@@ -9,7 +9,7 @@ import {classify,duplicate} from './policy.js';
 import {decide} from './agent.js';
 import {enhanceKnowledge} from './mastra.js';
 import {issueSession,verifySession,sessionCookie} from './auth.js';
-const app=express();app.disable('x-powered-by');app.use(express.json({limit:'16kb'}));
+const app=express();app.disable('x-powered-by');app.use((_req,res,next)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');next()});app.use(express.json({limit:'16kb'}));
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const ui=path.join(root,'dist-ui');
 app.use(express.static(existsSync(path.join(ui,'index.html'))?ui:path.join(root,'public')));
@@ -22,6 +22,11 @@ function wrap(fn:(req:Request,res:Response)=>void|Promise<void>){return(req:Requ
 app.post('/api/login',wrap((req,res)=>{
  const input=z.object({email:z.string().email(),password:z.string().min(1)}).parse(req.body);
  const found=store.email(input.email);if(!found)throw Object.assign(new Error('Funcionário não encontrado'),{status:401});res.setHeader('Set-Cookie',sessionCookie(issueSession(found.id)));res.json(found);
+}));
+app.get('/api/session',wrap((req,res)=>{
+ const found=store.user(verifySession(req.headers.cookie)??-1);
+ if(!found){res.status(401).json({error:'Sessão expirada'});return;}
+ res.json(found);
 }));
 app.post('/api/logout',wrap((_req,res)=>{res.setHeader('Set-Cookie','nexo_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');res.json({ok:true})}));
 app.get('/api/tickets',wrap((req,res)=>{const u=user(req);res.json(store.tickets(u.id))}));
