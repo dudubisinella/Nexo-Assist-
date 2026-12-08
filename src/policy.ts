@@ -1,9 +1,11 @@
 import type { Category, Priority, Kind } from './types.js';
 export function deadline(start: Date, priority: Priority): Date {
  if(priority==='Crítica') return new Date(start.getTime()+3600000);
- let minutes=priority==='Alta'?240:priority==='Média'?1440:2400;
+ let minutes=priority==='Alta'?240:priority==='Média'?1800:3000;
+ const clock=new Intl.DateTimeFormat('en-US',{timeZone:'America/Sao_Paulo',weekday:'short',hour:'2-digit',hourCycle:'h23'});
  const d=new Date(start);
- while(minutes>0){d.setMinutes(d.getMinutes()+1);if(![0,6].includes(d.getDay())&&d.getHours()>=8&&d.getHours()<18)minutes--;}
+ while(minutes>0){d.setMinutes(d.getMinutes()+1);const parts=clock.formatToParts(d),weekday=parts.find(p=>p.type==='weekday')?.value,hour=Number(parts.find(p=>p.type==='hour')?.value);
+  if(weekday!=='Sat'&&weekday!=='Sun'&&hour>=8&&hour<18)minutes--;}
  return d;
 }
 export function normalize(s:string){return s.toLocaleLowerCase('pt-BR').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim()}
