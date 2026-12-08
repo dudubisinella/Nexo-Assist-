@@ -4,7 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 COPY package*.json ./
 RUN npm install --no-audit --no-fund
 COPY . .
-RUN npm run typecheck && npm test
+RUN npm run typecheck && npm test && npm run build:ui
 FROM node:22-bookworm-slim
 WORKDIR /app
 COPY --from=build --chown=node:node /app /app
