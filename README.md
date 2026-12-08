@@ -1,112 +1,74 @@
-# Nexo Assist — Agent do Service Desk de TI
+# Nexo Assist
 
-Primeira entrega funcional do desafio técnico Nexo Assist, baseada no PRD v5.
+Service desk de TI em português. O funcionário pode consultar e complementar os próprios chamados, pesquisar a central de ajuda, revisar um rascunho e solicitar atendimento humano. O analista acompanha os casos pelo console e pode assumir, responder, devolver ou encerrar a conversa.
 
-## Rodar localmente
+## Execução local
 
-**Node.js 22+** e npm:
+Use Node.js **22.13 ou superior** e npm.
 
 ```bash
 git clone https://github.com/dudubisinella/Nexo-Assist-.git
 cd Nexo-Assist-
-git checkout feat/mvp-service-desk
-npm install
+git switch feat/final-delivery
+npm ci
 cp .env.example .env
 npm run dev
 ```
 
-Abra **http://localhost:3000**.
-
-Usuários de exemplo (qualquer senha não vazia, conforme o desafio):
+Abra [localhost:3000](http://localhost:3000). Use qualquer senha não vazia com um dos e-mails de demonstração.
 
 | Perfil | E-mail |
 | --- | --- |
-| Funcionário | `ana@nexo.com.br` |
+| Funcionária | `ana@nexo.com.br` |
 | Funcionário | `bruno@nexo.com.br` |
-| Funcionário | `carla@nexo.com.br` |
+| Funcionária | `carla@nexo.com.br` |
 | Analista | `marcos@nexo.com.br` |
 
-Para testar os checks:
+`npm run dev` monta o frontend e observa o backend. Para editar a interface com HMR, mantenha a API em execução e use `npm run dev:ui`. Para executar os artefatos compilados, use `npm run build && npm start`.
+
+### Docker
+
+Com Docker e Compose v2, copie o `.env.example` para `.env` e execute `docker compose up --build --wait`. A aplicação roda como usuário sem privilégios e publica a porta 3000 em localhost. `NEXO_PORT` altera a porta publicada. O SQLite fica no volume `nexo-data`. `docker compose down` para a aplicação e preserva o volume.
+
+## Como o atendimento decide
+
+1. A API valida o cookie e resolve o funcionário autenticado. A ferramenta Mastra `processar-atendimento` recebe essa identidade diretamente do servidor.
+2. O orquestrador interpreta a mensagem e o último rastro persistido. Reconhece saudações, consultas, pedidos de atualização, dúvidas, pedidos de atendimento e mensagens fora do escopo. Solicita informações faltantes antes de propor uma ação.
+3. Consultas exibem os chamados abertos do funcionário. A seleção de um chamado vencido oferece transferência, seguindo a interação do Anexo C. Pedidos explícitos, incidentes críticos e casos que continuam inconclusivos entram na fila humana com resumo, motivo e histórico.
+4. A abertura coleta impacto e urgência. As regras do Anexo A definem INC ou REQ, categoria, prioridade, prazo e pessoas afetadas. O rascunho indica se a proposta cria, atualiza ou reabre um chamado. A confirmação revalida o proprietário, o status, a janela de reabertura e a existência de duplicidades.
+5. O serviço renova o prazo a cada alteração. A prioridade crítica tem prazo de uma hora corrida. As demais têm quatro horas úteis, três dias úteis ou cinco dias úteis, conforme a prioridade. Um dia útil corresponde a dez horas de segunda a sexta, das 8h às 18h em `America/Sao_Paulo`.
+6. Enquanto a conversa está aguardando ou em atendimento, o assistente fica pausado e o funcionário pode complementar o histórico. O console filtra por estado e permite pesquisar pelo funcionário, resumo ou código de chamado. No atendimento automatizado, a sessão aceita até 30 mensagens do funcionário.
+
+### Arquitetura e decisões
+
+| Camada | Responsabilidade |
+| --- | --- |
+| `frontend/` | React e Vite com as seis telas do Pencil como referência. O chat e a fila consultam atualizações a cada dois segundos quando ocioso. |
+| `src/server.ts` e `src/auth.ts` | API Express, validação Zod, papéis e sessões assinadas. |
+| `src/mastra.ts`, `src/chat.ts` e `src/agent.ts` | Ferramentas Mastra, turno transacional, contexto, decisões e rastros. |
+| `src/policy.ts` e `src/ticket-rules.ts` | Classificação, regras de SLA, similaridade e janela de reabertura. |
+| `src/ticket-service.ts` | Contrato do legado simulado, com indisponibilidade opcional. |
+| `src/store.ts` | SQLite em modo WAL, dados de demonstração, chamados, mensagens, rascunhos e estado do atendimento. |
+
+A decisão principal é determinística para permitir reproduzir testes e operar sem chave ou custo por conversa. A busca local usa uma base com oito artigos. Quem já dispõe de uma chave pode habilitar `OPENAI_API_KEY` para usar GPT-4o mini via Mastra apenas na reformulação de artigos. Esse modelo recebe o título do artigo, usa a ferramenta de leitura `buscar-artigo` e tem limite de etapas e tempo. O texto original fica disponível quando o provedor falha. Identidades, histórico, dados de chamados e ferramentas de escrita ficam dentro da aplicação.
+
+A transação SQLite engloba a mensagem, a confirmação, a gravação do chamado, o consumo do rascunho e o rastro. Uma segunda confirmação concorrente encontra o rascunho já consumido. Se um possível duplicado surgir depois da primeira proposta, o usuário revisa a nova operação antes de confirmar. Semântica e similaridade usam heurísticas explicáveis. A indisponibilidade do legado pode ser simulada por `LEGACY_FAILURE_RATE`, de 0 a 1, com circuito de três segundos. Ao falhar, o chat preserva o contexto e o rascunho para nova tentativa.
+
+Cada resposta automatizada registra intenção, ações, confiança estimada e justificativa. O detalhe fica disponível na própria conversa. A confiança expressa o grau de certeza das regras e dos resultados da busca.
+
+### Segurança e limites
+
+A API aplica autorização de papel e escopo de proprietário no servidor. As sessões expiram em oito horas e usam cookie assinado com `HttpOnly`, `SameSite=Strict` e `Secure` em produção. Configure `SESSION_SECRET` com valor aleatório fora do Git. Com `NODE_ENV=production`, o login de demonstração fica desabilitado por padrão. Para uso corporativo, a evolução prevista é integrar SSO e revogação de sessões.
+
+O calendário atual cobre dias de semana e horário comercial em São Paulo. Feriados corporativos, busca semântica e métricas operacionais reais são oportunidades de evolução. A interface usa os dados locais e omite as métricas ilustrativas do mockup.
+
+## Validação
+
 ```bash
 npm run typecheck
 npm test
+npm run build
+bash scripts/docker-smoke.sh
 ```
 
-## Docker (ambiente local)
-
-Com Docker e Compose v2 instalados, copie `.env.example` para `.env`, ajuste `SESSION_SECRET` e execute:
-
-```bash
-docker compose up --build
-```
-
-Acesse http://localhost:3000. O banco persiste no volume `nexo-data`. Use `docker compose down` para parar sem apagar dados. O login é demonstrativo; a porta é publicada somente em localhost. A imagem executa typecheck e testes durante o build. A chave OpenAI continua opcional.
-
-## Arquitetura
-
-```text
-public/            UI: login, chat, meus chamados e console do analista
-src/server.ts      API HTTP, rotas e validação Zod
-src/auth.ts        Sessão assinada em cookie HttpOnly
-src/agent.ts       Orquestração, decisões e rastros auditáveis
-src/mastra.ts      Agente Mastra opcional para central de ajuda
-src/policy.ts      Regras de classificação, SLA e similaridade
-src/store.ts       Serviço de chamados isolado + persistência SQLite
-src/types.ts       Contratos TypeScript
-```
-
-### Fluxo das decisões
-
-1. O funcionário faz login com e-mail corporativo de demonstração. A API gera uma sessão assinada de 8 horas.
-2. A mensagem é analisada pelo orquestrador, que identifica **consulta, abertura, atualização, dúvida, saudação ou transferência**.
-3. O serviço de chamados consulta apenas os dados do funcionário autenticado.
-4. Ao abrir chamado, aplica a política do Anexo A: INC/REQ, categoria, prioridade, pessoas afetadas, SLAs e prevenção de duplicidade.
-5. A API apresenta um **rascunho**. A escrita acontece somente depois de `confirmar`. `cancelar` não altera nenhum chamado.
-6. A transferência grava um resumo, muda o estado para `waiting` e pausa as respostas do assistente; o analista pode assumir, responder, devolver ao agent ou encerrar.
-7. Cada resposta persiste um **rastro de decisão** com intenção, ações executadas, justificativa, nível de confiança e metadados. O rastro é exibido acima da mensagem, em um painel expansível.
-
-As conversas, mensagens, chamados e estados são persistidos em SQLite. A central de ajuda é populada com oito artigos, e os dados iniciais incluem chamados abertos, vencidos, resolvidos recentemente e de outros funcionários.
-
-### Escolha do modelo / Mastra
-
-O projeto inclui **Mastra** (`@mastra/core`) com modelo `openai/gpt-4o-mini` para **reformular respostas fundamentadas em artigos existentes**. Para habilitar, configure `OPENAI_API_KEY` no `.env`. Sem chave, o sistema continua a funcionar com respostas determinísticas. Chamadas ao modelo nunca autorizam escrita de chamados.
-
-Essa abordagem permite testar o MVP sem chave nem custo de tokens e manter decisões com efeitos colaterais verificáveis. É um trade-off: a interpretação de linguagem natural para ações ainda usa heurísticas, e o Mastra atualmente complementa a etapa de conhecimento, não dirige todo o fluxo.
-
-## Regras de negócio atendidas
-
-- INC (incidente) e REQ (requisição)
-- Categorias Acesso, Rede e VPN, Hardware, Software, E-mail, Outros
-- Quatro prioridades e prazos — 1 hora corrida, 4 horas úteis, 3 e 5 dias úteis
-- Prazo útil: dias de semana, 08h–18h em `America/Sao_Paulo`; feriados ainda não estão modelados
-- Rascunho e confirmação explícita antes da criação ou atualização
-- Atualização de chamado semelhante e reabertura de resolvido há até 7 dias
-- Fila do analista com agent pausado
-- Limite de 30 mensagens enviadas pelo funcionário por sessão
-- Consulta por número do chamado e listagem sem necessidade de lembrar o número
-- Decisões auditáveis, incluindo confiança e motivo
-
-## Segurança e privacidade
-
-- Sessões HMAC em cookies `HttpOnly; SameSite=Strict`, com `Secure` em produção.
-- O servidor valida a sessão e o papel do usuário em cada operação.
-- O proprietário é validado nas consultas e atualizações de chamados.
-- Variáveis sensíveis ficam em `.env` (ignorado pelo Git).
-- **Não usar login de demonstração em produção:** por exigência do PRD, qualquer senha funciona para os e-mails cadastrados. Em produção substitua por SSO.
-- Configure um `SESSION_SECRET` realmente aleatório em produção; nunca publique chaves de LLM.
-
-## O que falta / melhorias
-
-- Ampliar o agente Mastra para seleção de ferramentas e interpretação de intenções por LLM, com confirmação de escrita controlada no backend.
-- Tratamento de indisponibilidade temporária do serviço legado (timeout, retry e circuit breaker).
-- Refinar classificação com perguntas complementares obrigatórias e escalonamento por baixa confiança.
-- Persistência de histórico de ações do analista, filtro de filas e testes e2e da UI.
-- Usar banco externo no deploy e autenticação corporativa real.
-- Simular feriados, calendário de SLA e acompanhamento de desempenho.
-- Ajustar visual com o protótipo Pencil (a URL do protótipo não aparece como link legível no PDF recebido).
-
-## Qualidade e execução
-
-CI em `.github/workflows/ci.yml` para typecheck e testes. O ambiente de criação dos arquivos não conseguiu instalar as dependências externas; portanto, **o primeiro resultado da CI deve ser conferido**. Não há deploy publicado nesta etapa.
-
-Os commits da branch mostram a evolução por feature: repositório, regras, persistência, orquestrador, API, interface, sessões seguras, Mastra e CI.
+Os testes unitários exercitam classificação, similaridade e bordas do SLA. A suíte HTTP usa SQLite temporário e cobre isolamento, permissões, central de ajuda, contexto, confirmação concorrente, duplicidades, reabertura, indisponibilidade do legado, transferência, retorno e limite de sessão. O smoke test Docker monta os artefatos, verifica o frontend, autentica um usuário, transfere uma conversa e confirma que estado e histórico sobrevivem ao reinício. A CI repete as quatro verificações sob Node.js 22.

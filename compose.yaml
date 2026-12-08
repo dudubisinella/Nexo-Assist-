@@ -2,13 +2,19 @@ services:
   nexo:
     build: .
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${NEXO_PORT:-3000}:3000"
     environment:
       PORT: 3000
       DATABASE_PATH: /app/data/nexo.db
       SESSION_SECRET: ${SESSION_SECRET:-local-demo-only-change-this-secret}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LEGACY_FAILURE_RATE: ${LEGACY_FAILURE_RATE:-0}
     volumes:
       - nexo-data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok) process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
 volumes:
   nexo-data:
