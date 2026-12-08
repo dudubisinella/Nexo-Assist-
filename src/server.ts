@@ -5,6 +5,7 @@ import path from 'node:path';
 import {z} from 'zod';
 import {store} from './store.js';
 import {decide} from './agent.js';
+import {enhanceKnowledge} from './mastra.js';
 import {issueSession,verifySession,sessionCookie} from './auth.js';
 const app=express();app.disable('x-powered-by');app.use(express.json({limit:'16kb'}));
 app.use(express.static(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../public')));
@@ -13,7 +14,7 @@ function user(req:Request,role:'employee'|'analyst'='employee'){
  if(!u||u.role!==role)throw Object.assign(new Error('Acesso não autorizado'),{status:401});
  return u;
 }
-function wrap(fn:(req:Request,res:Response)=>void){return(req:Request,res:Response,next:NextFunction)=>{try{fn(req,res)}catch(e){next(e)}}}
+function wrap(fn:(req:Request,res:Response)=>void|Promise<void>){return(req:Request,res:Response,next:NextFunction)=>{Promise.resolve().then(()=>fn(req,res)).catch(next)}}
 app.post('/api/login',wrap((req,res)=>{
  const input=z.object({email:z.string().email(),password:z.string().min(1)}).parse(req.body);
  const found=store.email(input.email);if(!found)throw Object.assign(new Error('Funcionário não encontrado'),{status:401});res.setHeader('Set-Cookie',sessionCookie(issueSession(found.id)));res.json(found);
@@ -25,14 +26,14 @@ app.get('/api/conversations/current',wrap((req,res)=>{
  res.json({conversation:c,messages:store.messages(c.id)});
 }));
 app.post('/api/conversations',wrap((req,res)=>{const u=user(req);res.status(201).json(store.newConversation(u.id))}));
-app.post('/api/conversations/:id/messages',wrap((req,res)=>{
+app.post('/api/conversations/:id/messages',wrap(async(req,res)=>{
  const u=user(req),id=z.coerce.number().int().positive().parse(req.params.id);
  const {content}=z.object({content:z.string().trim().min(1).max(2000)}).parse(req.body);
  const c=store.conversation(id,u.id);
  if(!c)throw Object.assign(new Error('Conversa não encontrada'),{status:404});
  if(c.state!=='agent')throw Object.assign(new Error('Agent pausado'),{status:409});
  if(c.message_count>=30)throw Object.assign(new Error('Limite de 30 mensagens atingido'),{status:429});
- store.message(id,'user',content);const result=decide(content,c);
+ store.message(id,'user',content);const result=await enhanceKnowledge(content,decide(content,c));
  store.change(id,{...(result.draft!==undefined?{draft:result.draft}:{}),...(result.transfer?{state:'waiting',summary:content.slice(0,300)}:{})});
  const message=store.message(id,'agent',result.text,result.trace);
  res.json({message,conversation:store.conversation(id,u.id)});
