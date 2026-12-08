@@ -1,0 +1,14 @@
+services:
+  nexo:
+    build: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      PORT: 3000
+      DATABASE_PATH: /app/data/nexo.db
+      SESSION_SECRET: ${SESSION_SECRET:-local-demo-only-change-this-secret}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - nexo-data:/app/data
+volumes:
+  nexo-data:
