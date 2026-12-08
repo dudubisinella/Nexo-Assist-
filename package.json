@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p frontend/tsconfig.json",
     "test": "vitest run",
     "dev:ui": "vite --host 127.0.0.1",
     "build:ui": "vite build"
