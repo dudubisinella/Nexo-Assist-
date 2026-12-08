@@ -21,6 +21,6 @@ export function verifySession(cookieHeader:string|undefined):number|undefined{
   return Number.isInteger(parsed.sub)&&typeof parsed.exp==='number'&&parsed.exp>Date.now()?Number(parsed.sub):undefined;
  }catch{return undefined}
 }
-export function sessionCookie(token:string){
- return 'nexo_session='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800'+(process.env.NODE_ENV==='production'?'; Secure':'');
+export function sessionCookie(token:string,maxAge=28800){
+ return 'nexo_session='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+maxAge+(process.env.NODE_ENV==='production'?'; Secure':'');
 }

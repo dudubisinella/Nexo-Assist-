@@ -13,6 +13,11 @@ CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,conversation_id INTEG
 CREATE INDEX IF NOT EXISTS tickets_owner ON tickets(owner_id);
 CREATE INDEX IF NOT EXISTS conversations_owner ON conversations(user_id);
 `);
+db.pragma('busy_timeout=5000');
+const columns = db.pragma('table_info(conversations)') as {name: string}[];
+if (!columns.some(column => column.name === 'analyst_id')) {
+ db.exec('ALTER TABLE conversations ADD COLUMN analyst_id INTEGER REFERENCES users(id)');
+}
 const now=()=>new Date().toISOString();
 if((db.prepare('SELECT COUNT(*) AS n FROM users').get() as {n:number}).n===0){
  const user=db.prepare('INSERT INTO users(name,email,role) VALUES(?,?,?)');
@@ -40,6 +45,7 @@ if((db.prepare('SELECT COUNT(*) AS n FROM tickets').get() as {n:number}).n===0){
 }
 type StoredConversation=Omit<Conversation,'draft'>&{draft_json:string|null};
 export const store={
+ atomic:<T>(operation:()=>T):T=>db.transaction(operation).immediate(),
  users:()=>db.prepare('SELECT * FROM users ORDER BY name').all() as User[],
  user:(id:number)=>db.prepare('SELECT * FROM users WHERE id=?').get(id) as User|undefined,
  email:(email:string)=>db.prepare('SELECT * FROM users WHERE lower(email)=lower(?)').get(email) as User|undefined,
@@ -61,21 +67,24 @@ export const store={
  articles:()=>db.prepare('SELECT * FROM articles').all() as {title:string;content:string;keywords:string}[],
  conversation:(id:number,owner:number):Conversation|undefined=>{
   const row=db.prepare('SELECT * FROM conversations WHERE id=? AND user_id=?').get(id,owner) as StoredConversation|undefined;
-  return row?{...row,draft:row.draft_json?JSON.parse(row.draft_json) as TicketDraft:null}:undefined;
+  if (!row) return undefined;
+  const {draft_json,...conversation}=row;
+  return {...conversation,draft:draft_json?JSON.parse(draft_json) as TicketDraft:null};
  },
  active:(owner:number)=>{
-  const row=db.prepare("SELECT id FROM conversations WHERE user_id=? AND state!='closed' ORDER BY updated_at DESC LIMIT 1").get(owner) as {id:number}|undefined;
+  const row=db.prepare("SELECT id FROM conversations WHERE user_id=? AND state!='closed' ORDER BY CASE state WHEN 'analyst' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END,updated_at DESC,id DESC LIMIT 1").get(owner) as {id:number}|undefined;
   return row?store.conversation(row.id,owner):undefined;
  },
  newConversation:(owner:number)=>{
   const result=db.prepare('INSERT INTO conversations(user_id,state,updated_at) VALUES(?,?,?)').run(owner,'agent',now());
   return store.conversation(Number(result.lastInsertRowid),owner)!;
  },
- change:(id:number,patch:{state?:string;draft?:TicketDraft|null;summary?:string})=>{
+ change:(id:number,patch:{state?:string;draft?:TicketDraft|null;summary?:string;analyst_id?:number|null})=>{
   const fields=['updated_at=?'],values:unknown[]=[now()];
   if(patch.state!==undefined){fields.push('state=?');values.push(patch.state)}
   if(patch.draft!==undefined){fields.push('draft_json=?');values.push(patch.draft?JSON.stringify(patch.draft):null)}
   if(patch.summary!==undefined){fields.push('summary=?');values.push(patch.summary)}
+  if(patch.analyst_id!==undefined){fields.push('analyst_id=?');values.push(patch.analyst_id)}
   db.prepare(`UPDATE conversations SET ${fields.join(',')} WHERE id=?`).run(...values,id);
  },
  messages:(id:number)=>{
@@ -87,9 +96,16 @@ export const store={
   if(role==='user')db.prepare('UPDATE conversations SET message_count=message_count+1,updated_at=? WHERE id=?').run(now(),id);
   return store.messages(id).at(-1);
  },
- queue:()=>db.prepare("SELECT c.id,c.state,c.summary,c.updated_at,u.name,u.email FROM conversations c JOIN users u ON u.id=c.user_id WHERE c.state IN ('waiting','analyst') ORDER BY c.updated_at DESC").all(),
+ reviseMessage:(id:number,content:string,trace:Trace)=>db.prepare('UPDATE messages SET content=?,trace_json=? WHERE id=?').run(content,JSON.stringify(trace),id),
+ queue:()=>db.prepare(`SELECT c.id,c.state,c.summary,c.updated_at,c.analyst_id,u.name,u.email,
+  (SELECT content FROM messages WHERE conversation_id=c.id ORDER BY id DESC LIMIT 1) AS latest,
+  (SELECT group_concat(code,' ') FROM tickets WHERE owner_id=u.id) AS codes
+  FROM conversations c JOIN users u ON u.id=c.user_id WHERE c.state != 'closed'
+  ORDER BY c.updated_at DESC,c.id DESC`).all(),
  analyst:(id:number)=>{
   const row=db.prepare('SELECT c.*,u.name,u.email FROM conversations c JOIN users u ON u.id=c.user_id WHERE c.id=?').get(id) as (StoredConversation & {name:string;email:string})|undefined;
-  return row?{...row,messages:store.messages(id),tickets:store.tickets(row.user_id)}:undefined;
+  if (!row) return undefined;
+  const {draft_json: _draft,...conversation}=row;
+  return {...conversation,messages:store.messages(id),tickets:store.tickets(row.user_id)};
  }
 };

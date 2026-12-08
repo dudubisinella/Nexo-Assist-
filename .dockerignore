@@ -5,3 +5,6 @@ node_modules
 *.db-*
 data
 coverage
+
+dist
+dist-ui

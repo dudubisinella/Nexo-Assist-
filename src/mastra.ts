@@ -1,23 +1,67 @@
-import type {Trace} from './types.js';
-/**
- * Mastra enriches knowledge-base answers, but never authorizes writes.
- * The deterministic policy engine remains authoritative for ticket mutations.
- */
-export async function enhanceKnowledge<T extends {text:string;trace:Trace}>(input:string,decision:T):Promise<T>{
- if(!process.env.OPENAI_API_KEY||decision.trace.intent!=='knowledge'||decision.trace.confidence<.5)return decision;
- try{
-  const {Agent}=await import('@mastra/core/agent');
-  const agent=new Agent({
-   id:'nexo-knowledge',
-   name:'Nexo Assist - Central de Ajuda',
-   instructions:'Você auxilia funcionários apenas com TI. Reescreva de forma objetiva o conteúdo da central de ajuda fornecido no prompt, sem adicionar fatos ou procedimentos. Não invente políticas. Não crie, atualize ou consulte chamados. Se as fontes forem insuficientes, mantenha a orientação original. Responda em português brasileiro.',
-   model:'openai/gpt-4o-mini'
-  });
-  const generated=await agent.generate('PERGUNTA DO FUNCIONÁRIO:\n'+input+'\n\nCONTEÚDO AUTORIZADO DA CENTRAL DE AJUDA:\n'+decision.text+'\n\nForneça uma resposta curta, baseada somente no conteúdo autorizado.');
-  if(!generated.text?.trim())return decision;
-  return {...decision,text:generated.text,trace:{...decision.trace,actions:[...decision.trace.actions,'gerar resposta com Mastra'],reason:decision.trace.reason+' Texto reformulado com Mastra sob restrição de conteúdo da base.',details:{...decision.trace.details,model:'openai/gpt-4o-mini'}}};
- }catch(error){
-  console.error('Mastra indisponível; usando fallback determinístico.',error instanceof Error?error.message:'erro desconhecido');
-  return {...decision,trace:{...decision.trace,actions:[...decision.trace.actions,'fallback sem LLM'],reason:decision.trace.reason+' Resposta original preservada após falha do provedor.'}};
- }
+import { Agent } from '@mastra/core/agent';
+import { createTool } from '@mastra/core/tools';
+import { z } from 'zod';
+import { processTurn } from './chat.js';
+import { searchArticles } from './agent.js';
+
+// This tool is called by the authenticated API. It is never exposed to a model.
+const serviceDeskTurn = createTool({
+  id: 'processar-atendimento',
+  description:
+    'Aplica as políticas do service desk e registra uma interação autenticada.',
+  inputSchema: z.object({
+    id: z.number().int().positive(),
+    owner: z.number().int().positive(),
+    content: z.string().min(1).max(2000),
+  }),
+  outputSchema: z.custom<ReturnType<typeof processTurn>>(),
+
+  execute: async ({ id, owner, content }) => processTurn(id, owner, content),
+});
+
+export async function runServiceDeskTurn(
+  id: number,
+  owner: number,
+  content: string,
+) {
+  const result = await serviceDeskTurn.execute!({ id, owner, content });
+  if (!result || !('conversation' in result))
+    throw new Error('Resposta inválida da ferramenta de atendimento');
+  return result;
+}
+
+const knowledgeTool = createTool({
+  id: 'buscar-artigo',
+  description: 'Recupera um artigo da central de ajuda a partir do título.',
+  inputSchema: z.object({ title: z.string().min(1).max(120) }),
+  execute: async ({ title }) => {
+    const article = searchArticles(title);
+    return article ? { title: article.title, content: article.content } : null;
+  },
+});
+
+export async function enhanceKnowledge(
+  article: string,
+  fallback: string,
+): Promise<string> {
+  if (!process.env.OPENAI_API_KEY) return fallback;
+  try {
+    const agent = new Agent({
+      id: 'nexo-knowledge',
+      name: 'Nexo Assist - Central de Ajuda',
+      instructions:
+        'Consulte buscarArtigo pelo título e resuma somente o artigo obtido. Não adicione procedimentos. Escreva em português brasileiro.',
+      model: 'openai/gpt-4o-mini',
+      tools: { buscarArtigo: knowledgeTool },
+    });
+    const result = await agent.generate(`Resuma o artigo "${article}".`, {
+      maxSteps: 2,
+      abortSignal: AbortSignal.timeout(4000),
+    });
+    return result.toolResults.length > 0 && result.text.trim()
+      ? result.text
+      : fallback;
+  } catch {
+    return fallback;
+  }
 }
